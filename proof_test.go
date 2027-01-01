@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -26,9 +27,20 @@ func TestNewProof(t *testing.T) {
 	}
 }
 
+// orPanic returns what f returns, or its panic as an error: the assertion then
+// says which refusal is missing.
+func orPanic[T any](f func() (T, error)) (value T, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return f()
+}
+
 func TestProofCheck(t *testing.T) {
 	var missing *Proof
-	if err := missing.Check(); !errors.Is(err, ErrNoProof) {
+	if _, err := orPanic(func() (any, error) { return nil, missing.Check() }); !errors.Is(err, ErrNoProof) {
 		t.Errorf("no proof: %v, want %v", err, ErrNoProof)
 	}
 	if err := (&Proof{Nonce: testNonce}).Check(); err != nil {
@@ -122,7 +134,7 @@ func TestSignedMessageNeedsAProof(t *testing.T) {
 		"revoke": AcmeTokenRevokeRequest{Token: "x"},
 		"list":   AcmeTokenListRequest{},
 	} {
-		if message, err := req.SignedMessage(); !errors.Is(err, ErrNoProof) || message != "" {
+		if message, err := orPanic(req.SignedMessage); !errors.Is(err, ErrNoProof) || message != "" {
 			t.Errorf("%s: %q, %v, want %v", name, message, err, ErrNoProof)
 		}
 	}

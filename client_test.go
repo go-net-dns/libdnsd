@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -303,15 +304,22 @@ func TestClientErrors(t *testing.T) {
 	} {
 		for _, call := range clientCalls {
 			t.Run(c.name+call.method, func(t *testing.T) {
-				resp, err := call.call(c.client, t.Context())
+				resp, err := orPanic(func() (any, error) { return call.call(c.client, t.Context()) })
 				if err == nil || !strings.Contains(err.Error(), c.want) {
-					t.Errorf("error %v, want one with %q", err, c.want)
+					t.Fatalf("error %v, want one with %q", err, c.want)
 				}
 				if !reflect.ValueOf(resp).IsNil() {
 					t.Errorf("answer %+v beside the error", resp)
 				}
 			})
 		}
+	}
+}
+
+func TestClientSignsNothingWithoutAProof(t *testing.T) {
+	publicKey, signature, err := Client{PrivateKeyPath: keyFile(t)}.sign(AcmeTokenListRequest{})
+	if !errors.Is(err, ErrNoProof) || publicKey != "" || signature != "" {
+		t.Errorf("key %q, signature %q, error %v, want only %v", publicKey, signature, err, ErrNoProof)
 	}
 }
 
