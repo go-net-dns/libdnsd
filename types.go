@@ -13,6 +13,7 @@ type ACMETokenEntry struct {
 type AcmeTokenListRequest struct {
 	PublicKey string `json:"public_key"`
 	Signature string `json:"signature"`
+	Proof     *Proof `json:"proof,omitempty"`
 }
 
 type AcmeTokenListResponse struct {
@@ -23,6 +24,7 @@ type AcmeTokenCreateRequest struct {
 	FQDN      string `json:"fqdn"`
 	Signature string `json:"signature"`
 	PublicKey string `json:"public_key"`
+	Proof     *Proof `json:"proof,omitempty"`
 }
 
 type AcmeTokenCreateResponse struct {
@@ -38,6 +40,7 @@ type AcmeTokenRevokeRequest struct {
 	Token     string `json:"token"`
 	Signature string `json:"signature"`
 	PublicKey string `json:"public_key"`
+	Proof     *Proof `json:"proof,omitempty"`
 }
 
 type AcmeTokenRevokeResponse struct {
@@ -50,6 +53,7 @@ type DynamicSubmitRequest struct {
 	PayloadHCL string `json:"payload_hcl"`
 	PublicKey  string `json:"public_key"`
 	Signature  string `json:"signature"`
+	Proof      *Proof `json:"proof,omitempty"`
 }
 
 type DynamicSubmitResponse struct {

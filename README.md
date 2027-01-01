@@ -5,6 +5,43 @@ Shared helper library for the `dnsd` and `dnsctl` projects.
 - Provides SSH signing helpers, ACME token helpers, name normalization utilities, and gRPC helper functions.
 - Intended to be imported by `github.com/go-net-dns/dnsd` and `github.com/go-net-dns/dnsctl`.
 
+## Sending requests
+
+`Client` sends the four requests of `dnsd`:
+
+```go
+client := libdnsd.Client{
+	Target:         "dnsd.example.com:50051",
+	CAFile:         "/etc/dnsd/ca.pem", // empty: the system's authorities
+	PrivateKeyPath: "/home/user/.ssh/id_ed25519",
+}
+answer, err := client.Submit(ctx, payload)
+```
+
+- The connection uses TLS 1.3, and the server's certificate must be valid for
+  the host of `Target`, or for `ServerName` when it is set. Nothing is sent to
+  a server that fails this check.
+- `Plaintext: true` turns encryption off. It is never chosen for you, and it is
+  refused together with `CAFile` or `ServerName`.
+- Each signature covers the method, the server's name, the time, a random
+  number used once, and every field of the request. The signed bytes have the
+  form of OpenSSH's `PROTOCOL.sshsig`, with the namespace
+  `dnsd-request-v1@go-net-dns.github.io`. Without encryption there is no
+  verified server name, so the signed one is empty.
+- Without a deadline in `ctx`, a request gets 30 seconds.
+
+A server checks a request by calling `Proof.Check`, comparing the server name
+and the time, refusing a number it has already seen, and verifying the
+signature over `SignedMessage()`. The library does the first and builds the
+last; the comparisons are the server's work.
+
+**Before upgrading:** the older functions (`SubmitDynamicOverGRPC`,
+`CreateACMETokenOverGRPC`, `RevokeACMETokenOverGRPC`, `ListACMETokensOverGRPC`)
+work as before, without encryption. `Client` signs different bytes, so it needs
+a `dnsd` that reads this form.
+
+## Signatures
+
 The signing helpers return the base64 of the whole SSH signature: the algorithm
 name, then the signature blob (RFC 4253, section 6.6), which is what `dnsd`
 reads. RSA keys sign with `rsa-sha2-256` (RFC 8332).
