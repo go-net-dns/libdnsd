@@ -127,6 +127,15 @@ func (c Client) call(ctx context.Context, method string, resp any, build func(*r
 	if err != nil {
 		return err
 	}
+	transport := TransportTLS
+	if c.Plaintext {
+		transport = TransportPlaintext
+		// Sign the name that a TLS client of the same target would sign.
+		_, server, err = Client{Target: c.Target}.transport()
+		if err != nil {
+			return err
+		}
+	}
 	// passthrough leaves the address to the dialer, as grpc.Dial did. The target
 	// is read as a URL, where the % of an IPv6 zone has to be escaped.
 	conn, err := grpc.NewClient("passthrough:///"+strings.ReplaceAll(c.Target, "%", "%25"),
@@ -144,10 +153,6 @@ func (c Client) call(ctx context.Context, method string, resp any, build func(*r
 	}
 	defer signer.close()
 
-	transport := TransportTLS
-	if c.Plaintext {
-		transport = TransportPlaintext
-	}
 	req, err := build(signer, NewProof(server, transport, time.Now()))
 	if err != nil {
 		return err
@@ -163,14 +168,14 @@ func (c Client) call(ctx context.Context, method string, resp any, build func(*r
 	return nil
 }
 
-// transport returns how to secure the connection, and the server name to sign:
-// the one the certificate is checked against, or without encryption the host of
-// Target.
+// transport returns how to secure the connection, and the server name the
+// certificate is checked against, or none without encryption.
 func (c Client) transport() (credentials.TransportCredentials, string, error) {
 	if c.Plaintext {
 		if c.CAFile != "" || c.ServerName != "" {
 			return nil, "", ErrPlaintextWithTLS
 		}
+		return insecure.NewCredentials(), "", nil
 	}
 	server := c.ServerName
 	if server == "" {
@@ -187,9 +192,6 @@ func (c Client) transport() (credentials.TransportCredentials, string, error) {
 	server, err := canonicalHost(server)
 	if err != nil {
 		return nil, "", err
-	}
-	if c.Plaintext {
-		return insecure.NewCredentials(), server, nil
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: server}
 	if c.CAFile != "" {
