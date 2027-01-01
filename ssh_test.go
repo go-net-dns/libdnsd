@@ -92,13 +92,19 @@ func TestSignPayloadWithPrivateKey_Verify(t *testing.T) {
 	}
 }
 
-// serveAgent runs an ssh-agent holding one key and points SSH_AUTH_SOCK at it.
-func serveAgent(t *testing.T, key agent.AddedKey) {
+// keyringWith returns an in-memory ssh-agent holding one key.
+func keyringWith(t *testing.T, key agent.AddedKey) agent.Agent {
 	t.Helper()
 	keyring := agent.NewKeyring()
 	if err := keyring.Add(key); err != nil {
 		t.Fatal(err)
 	}
+	return keyring
+}
+
+// serveAgent serves keyring on a socket and points SSH_AUTH_SOCK at it.
+func serveAgent(t *testing.T, keyring agent.Agent) {
+	t.Helper()
 	// Not t.TempDir: a Unix socket path is limited to about 100 bytes.
 	dir, err := os.MkdirTemp("", "agent")
 	if err != nil {
@@ -129,7 +135,7 @@ func serveAgent(t *testing.T, key agent.AddedKey) {
 func TestSignPayloadWithAgent_Verify(t *testing.T) {
 	for _, k := range testKeys(t) {
 		t.Run(k.name, func(t *testing.T) {
-			serveAgent(t, agent.AddedKey{PrivateKey: k.key})
+			serveAgent(t, keyringWith(t, agent.AddedKey{PrivateKey: k.key}))
 			pub, sig, err := SignPayloadWithAgent("test-payload")
 			if err != nil {
 				t.Fatal(err)
@@ -157,7 +163,7 @@ func TestSignPayloadWithAgent_Certificate(t *testing.T) {
 			if err := cert.SignCert(rand.Reader, signer); err != nil {
 				t.Fatal(err)
 			}
-			serveAgent(t, agent.AddedKey{PrivateKey: k.key, Certificate: cert})
+			serveAgent(t, keyringWith(t, agent.AddedKey{PrivateKey: k.key, Certificate: cert}))
 			pub, sig, err := SignPayloadWithAgent("test-payload")
 			if err != nil {
 				t.Fatal(err)
