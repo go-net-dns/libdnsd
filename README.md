@@ -3,6 +3,10 @@
 Shared helper library for the `dnsd` and `dnsctl` projects.
 
 - Provides SSH signing helpers, ACME token helpers, name normalization utilities, and gRPC helper functions.
-- Intended to be imported by `github.com/nano-container-linux/dnsd` and `github.com/nano-container-linux/dnsctl`.
+- Intended to be imported by `github.com/go-net-dns/dnsd` and `github.com/go-net-dns/dnsctl`.
+
+The module path is `github.com/go-net-dns/libdnsd`. Versions from before the
+move to this organisation declare `github.com/nano-container-linux/libdnsd`
+and can only be required under that path.
 
 See the source files for usage examples and API details.
