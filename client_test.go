@@ -317,9 +317,13 @@ func TestClientErrors(t *testing.T) {
 }
 
 func TestClientSignsNothingWithoutAProof(t *testing.T) {
-	publicKey, signature, err := Client{PrivateKeyPath: keyFile(t)}.sign(AcmeTokenListRequest{})
-	if !errors.Is(err, ErrNoProof) || publicKey != "" || signature != "" {
-		t.Errorf("key %q, signature %q, error %v, want only %v", publicKey, signature, err, ErrNoProof)
+	client := Client{PrivateKeyPath: keyFile(t)}
+	signed, err := orPanic(func() ([2]string, error) {
+		publicKey, signature, err := client.sign(AcmeTokenListRequest{})
+		return [2]string{publicKey, signature}, err
+	})
+	if !errors.Is(err, ErrNoProof) || signed != [2]string{} {
+		t.Errorf("key and signature %q, error %v, want only %v", signed, err, ErrNoProof)
 	}
 }
 
