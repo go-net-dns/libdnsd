@@ -1,4 +1,4 @@
-module github.com/nano-container-linux/libdnsd
+module github.com/go-net-dns/libdnsd
 
 go 1.27.1
 
