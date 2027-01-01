@@ -102,9 +102,11 @@ func keyringWith(t *testing.T, key agent.AddedKey) agent.Agent {
 	return keyring
 }
 
-// serveAgent serves keyring on a socket and points SSH_AUTH_SOCK at it.
-func serveAgent(t *testing.T, keyring agent.Agent) {
+// serveAgent serves keyring on a socket and points SSH_AUTH_SOCK at it. It
+// returns a channel that gets a value each time a client has hung up.
+func serveAgent(t *testing.T, keyring agent.Agent) <-chan struct{} {
 	t.Helper()
+	hungUp := make(chan struct{}, 64)
 	// Not t.TempDir: a Unix socket path is limited to about 100 bytes.
 	dir, err := os.MkdirTemp("", "agent")
 	if err != nil {
@@ -126,10 +128,12 @@ func serveAgent(t *testing.T, keyring agent.Agent) {
 			go func() {
 				defer conn.Close()
 				_ = agent.ServeAgent(keyring, conn)
+				hungUp <- struct{}{}
 			}()
 		}
 	}()
 	t.Setenv("SSH_AUTH_SOCK", sock)
+	return hungUp
 }
 
 func TestSignPayloadWithAgent_Verify(t *testing.T) {
