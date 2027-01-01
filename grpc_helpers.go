@@ -7,18 +7,11 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/encoding"
 )
 
 // SubmitDynamicOverGRPC (shared) submits a dynamic request over gRPC
 func SubmitDynamicOverGRPC(target string, req DynamicSubmitRequest) (*DynamicSubmitResponse, error) {
-	codec := jsonCodec{}
-	encoding.RegisterCodec(codec)
-	conn, err := grpc.Dial(
-		target,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.ForceCodec(codec)),
-	)
+	conn, err := dialJSON(target)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect grpc target %s: %w", target, err)
 	}
@@ -31,13 +24,14 @@ func SubmitDynamicOverGRPC(target string, req DynamicSubmitRequest) (*DynamicSub
 	return resp, nil
 }
 
-func acmeTokenGRPCConn(target string) (*grpc.ClientConn, error) {
-	codec := jsonCodec{}
-	encoding.RegisterCodec(codec)
+// dialJSON connects to target with every call encoded by jsonCodec. The codec is
+// forced on the connection, never registered: encoding.RegisterCodec writes a
+// process-wide map and is only allowed during initialisation.
+func dialJSON(target string) (*grpc.ClientConn, error) {
 	return grpc.Dial(
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.ForceCodec(codec)),
+		grpc.WithDefaultCallOptions(grpc.ForceCodec(jsonCodec{})),
 	)
 }
 
@@ -57,7 +51,7 @@ func (jsonCodec) Name() string {
 }
 
 func CreateACMETokenOverGRPC(target string, req AcmeTokenCreateRequest) (*AcmeTokenCreateResponse, error) {
-	conn, err := acmeTokenGRPCConn(target)
+	conn, err := dialJSON(target)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect grpc target %s: %w", target, err)
 	}
@@ -70,7 +64,7 @@ func CreateACMETokenOverGRPC(target string, req AcmeTokenCreateRequest) (*AcmeTo
 }
 
 func RevokeACMETokenOverGRPC(target string, req AcmeTokenRevokeRequest) (*AcmeTokenRevokeResponse, error) {
-	conn, err := acmeTokenGRPCConn(target)
+	conn, err := dialJSON(target)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect grpc target %s: %w", target, err)
 	}
@@ -83,7 +77,7 @@ func RevokeACMETokenOverGRPC(target string, req AcmeTokenRevokeRequest) (*AcmeTo
 }
 
 func ListACMETokensOverGRPC(target string, req AcmeTokenListRequest) (*AcmeTokenListResponse, error) {
-	conn, err := acmeTokenGRPCConn(target)
+	conn, err := dialJSON(target)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect grpc target %s: %w", target, err)
 	}
