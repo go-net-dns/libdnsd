@@ -36,7 +36,7 @@ type received struct {
 
 // startServer serves the methods of dnsd, over TLS when config is not nil, and
 // returns its address and the requests it gets.
-func startServer(t *testing.T, config *tls.Config) (string, <-chan received) {
+func startServer(t *testing.T, config *tls.Config, more ...grpc.ServerOption) (string, <-chan received) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -74,7 +74,7 @@ func startServer(t *testing.T, config *tls.Config) (string, <-chan received) {
 	if config != nil {
 		options = append(options, grpc.Creds(credentials.NewTLS(config)))
 	}
-	srv := grpc.NewServer(options...)
+	srv := grpc.NewServer(append(options, more...)...)
 	go srv.Serve(l)
 	t.Cleanup(srv.Stop)
 	return l.Addr().String(), requests
@@ -158,7 +158,7 @@ var clientCalls = []struct {
 }
 
 // checkRequest checks what was sent, and its signature as dnsd does.
-func checkRequest(t *testing.T, got received, method, server string) {
+func checkRequest(t *testing.T, got received, method, server, transport string) {
 	t.Helper()
 	if got.method != method {
 		t.Fatalf("method %q, want %q", got.method, method)
@@ -186,6 +186,9 @@ func checkRequest(t *testing.T, got received, method, server string) {
 	if proof.Server != server {
 		t.Errorf("signed for server %q, want %q", proof.Server, server)
 	}
+	if proof.Transport != transport {
+		t.Errorf("signed for transport %q, want %q", proof.Transport, transport)
+	}
 	if age := time.Since(time.UnixMilli(proof.Time)); age < -time.Second || age > time.Minute {
 		t.Errorf("signed %v ago", age)
 	}
@@ -197,15 +200,17 @@ func TestClientCalls(t *testing.T) {
 	plain, plainRequests := startServer(t, nil)
 	key := keyFile(t)
 	for _, c := range []struct {
-		name     string
-		client   Client
-		requests <-chan received
-		server   string
+		name      string
+		client    Client
+		requests  <-chan received
+		server    string
+		transport string
 	}{
-		{"host of the target", Client{Target: encrypted, CAFile: caFile, PrivateKeyPath: key}, encryptedRequests, "127.0.0.1"},
-		{"server name", Client{Target: encrypted, CAFile: caFile, ServerName: "dnsd.example.com", PrivateKeyPath: key}, encryptedRequests, "dnsd.example.com"},
-		{"final dot", Client{Target: encrypted, CAFile: caFile, ServerName: "dnsd.example.com.", PrivateKeyPath: key}, encryptedRequests, "dnsd.example.com"},
-		{"plaintext", Client{Target: plain, Plaintext: true, PrivateKeyPath: key}, plainRequests, ""},
+		{"host of the target", Client{Target: encrypted, CAFile: caFile, PrivateKeyPath: key}, encryptedRequests, "127.0.0.1", "tls"},
+		{"server name", Client{Target: encrypted, CAFile: caFile, ServerName: "dnsd.example.com", PrivateKeyPath: key}, encryptedRequests, "dnsd.example.com", "tls"},
+		{"final dot", Client{Target: encrypted, CAFile: caFile, ServerName: "dnsd.example.com.", PrivateKeyPath: key}, encryptedRequests, "dnsd.example.com", "tls"},
+		{"capitals", Client{Target: encrypted, CAFile: caFile, ServerName: "DNSD.Example.COM", PrivateKeyPath: key}, encryptedRequests, "dnsd.example.com", "tls"},
+		{"plaintext", Client{Target: plain, Plaintext: true, PrivateKeyPath: key}, plainRequests, "127.0.0.1", "plaintext"},
 	} {
 		for _, call := range clientCalls {
 			t.Run(c.name+call.method, func(t *testing.T) {
@@ -216,7 +221,7 @@ func TestClientCalls(t *testing.T) {
 				if !reflect.DeepEqual(resp, call.resp) {
 					t.Errorf("answer %+v, want %+v", resp, call.resp)
 				}
-				checkRequest(t, <-c.requests, call.method, c.server)
+				checkRequest(t, <-c.requests, call.method, c.server, c.transport)
 			})
 		}
 	}
@@ -228,7 +233,7 @@ func TestClientSignsWithAgent(t *testing.T) {
 	if _, err := (Client{Target: target, Plaintext: true, UseAgent: true}).Submit(t.Context(), "payload"); err != nil {
 		t.Fatal(err)
 	}
-	checkRequest(t, <-requests, MethodSubmit, "")
+	checkRequest(t, <-requests, MethodSubmit, "127.0.0.1", "plaintext")
 }
 
 func TestClientDeadline(t *testing.T) {
@@ -296,10 +301,13 @@ func TestClientErrors(t *testing.T) {
 		{"server name without encryption", Client{Target: target, Plaintext: true, ServerName: "a", PrivateKeyPath: key}, ErrPlaintextWithTLS.Error()},
 		{"no port", Client{Target: "dnsd.example.com", PrivateKeyPath: key}, `invalid server address "dnsd.example.com"`},
 		{"no host", Client{Target: ":50051", PrivateKeyPath: key}, "has no host"},
+		{"no host without encryption", Client{Target: ":50051", Plaintext: true, PrivateKeyPath: key}, "has no host"},
 		{"only a dot", Client{Target: target, ServerName: ".", PrivateKeyPath: key}, "has no host"},
+		{"two final dots", Client{Target: target, ServerName: "a..", PrivateKeyPath: key}, "more than one dot"},
+		{"not ASCII", Client{Target: target, ServerName: "é.example.com", PrivateKeyPath: key}, "is not ASCII"},
 		{"no CA file", Client{Target: target, CAFile: missing, PrivateKeyPath: key}, "failed to read the CA file"},
 		{"empty CA file", Client{Target: target, CAFile: writeFile(t, "ca.pem", nil), PrivateKeyPath: key}, "holds no certificate"},
-		{"unreadable target", Client{Target: "%zz:1", Plaintext: true, PrivateKeyPath: key}, "failed to connect to %zz:1"},
+		{"unreadable target", Client{Target: "a\x7f:1", Plaintext: true, PrivateKeyPath: key}, "failed to connect to a\x7f:1"},
 		{"no key", Client{Target: target, Plaintext: true, PrivateKeyPath: missing}, missing},
 	} {
 		for _, call := range clientCalls {
@@ -318,8 +326,12 @@ func TestClientErrors(t *testing.T) {
 
 func TestClientSignsNothingWithoutAProof(t *testing.T) {
 	client := Client{PrivateKeyPath: keyFile(t)}
+	signer, err := client.openSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
 	signed, err := orPanic(func() ([2]string, error) {
-		publicKey, signature, err := client.sign(AcmeTokenListRequest{})
+		publicKey, signature, err := client.sign(signer, AcmeTokenListRequest{PublicKey: signer.publicKey})
 		return [2]string{publicKey, signature}, err
 	})
 	if !errors.Is(err, ErrNoProof) || signed != [2]string{} {

@@ -40,6 +40,9 @@ func sign(signer ssh.Signer, payload string) (*ssh.Signature, error) {
 // its SSH encoding: the algorithm name, then the signature blob (RFC 4253,
 // section 6.6). dnsd reads the algorithm from there.
 func SignPayloadWithPrivateKey(privateKeyPath string, payload string) (string, string, error) {
+	if err := refuseFramed(payload); err != nil {
+		return "", "", err
+	}
 	keyData, err := os.ReadFile(privateKeyPath)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to read private key %s: %w", privateKeyPath, err)
@@ -60,6 +63,9 @@ func SignPayloadWithPrivateKey(privateKeyPath string, payload string) (string, s
 // SignPayloadWithAgent signs a payload using the first available key in the
 // ssh-agent. It returns the same values as SignPayloadWithPrivateKey.
 func SignPayloadWithAgent(payload string) (string, string, error) {
+	if err := refuseFramed(payload); err != nil {
+		return "", "", err
+	}
 	sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK"))
 	if sock == "" {
 		return "", "", fmt.Errorf("SSH_AUTH_SOCK is not set")

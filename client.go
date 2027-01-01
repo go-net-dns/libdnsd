@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -47,10 +50,10 @@ type Client struct {
 // Submit sends a dynamic update.
 func (c Client) Submit(ctx context.Context, payload string) (*DynamicSubmitResponse, error) {
 	resp := new(DynamicSubmitResponse)
-	err := c.call(ctx, MethodSubmit, resp, func(proof *Proof) (any, error) {
-		req := DynamicSubmitRequest{PayloadHCL: payload, Proof: proof}
+	err := c.call(ctx, MethodSubmit, resp, func(signer *requestSigner, proof *Proof) (any, error) {
+		req := DynamicSubmitRequest{PayloadHCL: payload, PublicKey: signer.publicKey, Proof: proof}
 		var err error
-		req.PublicKey, req.Signature, err = c.sign(req)
+		req.PublicKey, req.Signature, err = c.sign(signer, req)
 		return &req, err
 	})
 	if err != nil {
@@ -62,10 +65,10 @@ func (c Client) Submit(ctx context.Context, payload string) (*DynamicSubmitRespo
 // CreateToken asks for an ACME token for fqdn.
 func (c Client) CreateToken(ctx context.Context, fqdn string) (*AcmeTokenCreateResponse, error) {
 	resp := new(AcmeTokenCreateResponse)
-	err := c.call(ctx, MethodTokenCreate, resp, func(proof *Proof) (any, error) {
-		req := AcmeTokenCreateRequest{FQDN: fqdn, Proof: proof}
+	err := c.call(ctx, MethodTokenCreate, resp, func(signer *requestSigner, proof *Proof) (any, error) {
+		req := AcmeTokenCreateRequest{FQDN: fqdn, PublicKey: signer.publicKey, Proof: proof}
 		var err error
-		req.PublicKey, req.Signature, err = c.sign(req)
+		req.PublicKey, req.Signature, err = c.sign(signer, req)
 		return &req, err
 	})
 	if err != nil {
@@ -77,10 +80,10 @@ func (c Client) CreateToken(ctx context.Context, fqdn string) (*AcmeTokenCreateR
 // RevokeToken revokes an ACME token.
 func (c Client) RevokeToken(ctx context.Context, token string) (*AcmeTokenRevokeResponse, error) {
 	resp := new(AcmeTokenRevokeResponse)
-	err := c.call(ctx, MethodTokenRevoke, resp, func(proof *Proof) (any, error) {
-		req := AcmeTokenRevokeRequest{Token: token, Proof: proof}
+	err := c.call(ctx, MethodTokenRevoke, resp, func(signer *requestSigner, proof *Proof) (any, error) {
+		req := AcmeTokenRevokeRequest{Token: token, PublicKey: signer.publicKey, Proof: proof}
 		var err error
-		req.PublicKey, req.Signature, err = c.sign(req)
+		req.PublicKey, req.Signature, err = c.sign(signer, req)
 		return &req, err
 	})
 	if err != nil {
@@ -92,10 +95,10 @@ func (c Client) RevokeToken(ctx context.Context, token string) (*AcmeTokenRevoke
 // ListTokens lists the ACME tokens.
 func (c Client) ListTokens(ctx context.Context) (*AcmeTokenListResponse, error) {
 	resp := new(AcmeTokenListResponse)
-	err := c.call(ctx, MethodTokenList, resp, func(proof *Proof) (any, error) {
-		req := AcmeTokenListRequest{Proof: proof}
+	err := c.call(ctx, MethodTokenList, resp, func(signer *requestSigner, proof *Proof) (any, error) {
+		req := AcmeTokenListRequest{PublicKey: signer.publicKey, Proof: proof}
 		var err error
-		req.PublicKey, req.Signature, err = c.sign(req)
+		req.PublicKey, req.Signature, err = c.sign(signer, req)
 		return &req, err
 	})
 	if err != nil {
@@ -104,23 +107,29 @@ func (c Client) ListTokens(ctx context.Context) (*AcmeTokenListResponse, error) 
 	return resp, nil
 }
 
-// sign returns the public key and the signature of req.
-func (c Client) sign(req interface{ SignedMessage() (string, error) }) (string, string, error) {
+// sign returns the public key and the signature of req, which already names the
+// public key of signer.
+func (c Client) sign(signer *requestSigner, req interface{ SignedMessage() (string, error) }) (string, string, error) {
 	message, err := req.SignedMessage()
 	if err != nil {
 		return "", "", err
 	}
-	return SignString(message, c.PrivateKeyPath, c.UseAgent)
+	signature, err := sign(signer.signer, message)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to sign the request: %w", err)
+	}
+	return signer.publicKey, base64.StdEncoding.EncodeToString(ssh.Marshal(signature)), nil
 }
 
 // call connects, has build sign a request for that server, and sends it.
-func (c Client) call(ctx context.Context, method string, resp any, build func(*Proof) (any, error)) error {
+func (c Client) call(ctx context.Context, method string, resp any, build func(*requestSigner, *Proof) (any, error)) error {
 	creds, server, err := c.transport()
 	if err != nil {
 		return err
 	}
-	// passthrough leaves the address to the dialer, as grpc.Dial did.
-	conn, err := grpc.NewClient("passthrough:///"+c.Target,
+	// passthrough leaves the address to the dialer, as grpc.Dial did. The target
+	// is read as a URL, where the % of an IPv6 zone has to be escaped.
+	conn, err := grpc.NewClient("passthrough:///"+strings.ReplaceAll(c.Target, "%", "%25"),
 		grpc.WithTransportCredentials(creds),
 		grpc.WithDefaultCallOptions(grpc.ForceCodec(jsonCodec{})),
 	)
@@ -129,7 +138,17 @@ func (c Client) call(ctx context.Context, method string, resp any, build func(*P
 	}
 	defer conn.Close()
 
-	req, err := build(NewProof(server, time.Now()))
+	signer, err := c.openSigner()
+	if err != nil {
+		return err
+	}
+	defer signer.close()
+
+	transport := TransportTLS
+	if c.Plaintext {
+		transport = TransportPlaintext
+	}
+	req, err := build(signer, NewProof(server, transport, time.Now()))
 	if err != nil {
 		return err
 	}
@@ -145,13 +164,13 @@ func (c Client) call(ctx context.Context, method string, resp any, build func(*P
 }
 
 // transport returns how to secure the connection, and the server name to sign:
-// the one the certificate is checked against, or none without encryption.
+// the one the certificate is checked against, or without encryption the host of
+// Target.
 func (c Client) transport() (credentials.TransportCredentials, string, error) {
 	if c.Plaintext {
 		if c.CAFile != "" || c.ServerName != "" {
 			return nil, "", ErrPlaintextWithTLS
 		}
-		return insecure.NewCredentials(), "", nil
 	}
 	server := c.ServerName
 	if server == "" {
@@ -165,6 +184,13 @@ func (c Client) transport() (credentials.TransportCredentials, string, error) {
 	if server == "" {
 		return nil, "", fmt.Errorf("server address %q has no host to check the certificate against", c.Target)
 	}
+	server, err := canonicalHost(server)
+	if err != nil {
+		return nil, "", err
+	}
+	if c.Plaintext {
+		return insecure.NewCredentials(), server, nil
+	}
 	config := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: server}
 	if c.CAFile != "" {
 		pem, err := os.ReadFile(c.CAFile)
@@ -177,4 +203,26 @@ func (c Client) transport() (credentials.TransportCredentials, string, error) {
 		}
 	}
 	return credentials.NewTLS(config), server, nil
+}
+
+// canonicalHost returns the one form of host that is signed, so that a server
+// can compare it with its own name: an IP address as netip writes it, without a
+// zone, or a name in lower case.
+func canonicalHost(host string) (string, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().WithZone("").String(), nil
+	}
+	name := []byte(host)
+	for i, c := range name {
+		if c >= 0x80 {
+			return "", fmt.Errorf("server name %q is not ASCII: give its xn-- form", host)
+		}
+		if 'A' <= c && c <= 'Z' {
+			name[i] = c + 'a' - 'A'
+		}
+	}
+	if strings.HasSuffix(host, ".") {
+		return "", fmt.Errorf("server name %q ends with more than one dot", host)
+	}
+	return string(name), nil
 }
